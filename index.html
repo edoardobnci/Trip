@@ -13,7 +13,8 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>Trips</title>
 <style>
-/* Layout: a departures-board home (trip cards with illustrated covers), then a per-trip docket with three stacked sections */
+/* Layout: a departures-board home (trip cards with illustrated covers), then a per-trip docket with three stacked sections.
+   From 1000px wide (Mac app, desktop browser) both show side by side: trip list on the left, the selected trip on the right. */
 :root{
   --bg:#f3f4f1; --surface:#ffffff; --ink:#18212b; --muted:#5d6873; --line:#dde1dc;
   --accent:#d9822b; --accent-ink:#8a4a0e; --chip:#eceee9;
@@ -140,6 +141,34 @@ button{font:inherit;color:inherit}
 .status{font-size:13px;color:var(--ok);margin-bottom:14px}
 .refresh:disabled{opacity:.6}
 .offline{font-size:13px;color:var(--warn-ink);background:var(--warn-bg);border-radius:8px;padding:6px 10px;margin-bottom:14px}
+
+/* desktop: renderDesktop() builds this markup only when DESKTOP matches, so phones never see it */
+.desk{display:grid;grid-template-columns:300px minmax(0,1fr);gap:36px;align-items:start}
+.side{position:sticky;top:0;height:100vh;overflow-y:auto;padding:28px 20px 28px 4px;border-right:1px solid var(--line)}
+.side h1{font-size:30px;line-height:1.1}
+.side .refresh-box{flex-direction:row;align-items:center;gap:10px;margin:14px 0 18px}
+.side .refresh:hover{border-color:var(--accent);color:var(--ink)}
+.side .sync{margin-top:24px}
+.trip-list{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.trip-row{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;align-items:center;width:100%;text-align:left;
+  background:none;border:1px solid transparent;border-radius:12px;padding:8px;cursor:pointer}
+.trip-row:hover{background:var(--chip)}
+.trip-row[aria-current]{background:var(--surface);border-color:var(--line)}
+.trip-row .thumb{position:relative;display:block;height:56px;border-radius:8px;overflow:hidden;background:var(--chip)}
+.trip-row .thumb svg,.trip-row .thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.trip-row b,.trip-row small{display:block}
+.trip-row b{font-family:var(--display);font-size:16px;line-height:1.25}
+.trip-row small{font-size:13px;color:var(--muted)}
+.trip-row small.check{color:var(--warn-ink)}
+.pane{padding:28px 0 48px;min-width:0}
+.pane .hero{aspect-ratio:auto;height:240px}
+.pane .leg{grid-template-columns:96px minmax(0,1fr) auto}
+@media (min-width:1000px){.wrap.wide{max-width:1440px;padding-top:0;padding-bottom:0}}
+@media (min-width:1280px){
+  .cols{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:0 40px;align-items:start}
+  .cols .item{grid-template-columns:minmax(0,1fr)}
+  .cols .links{flex-direction:row;flex-wrap:wrap;align-items:flex-start}
+}
 </style>
 </head>
 <body>
@@ -308,26 +337,66 @@ button{font:inherit;color:inherit}
   }
 
   function renderTrip(t){
+    app.innerHTML = '<button class="back" data-home>← All trips</button>' + tripHTML(t, false) + syncLine();
+    if(lastShown !== t.id){ window.scrollTo(0,0); lastShown = t.id; }
+  }
+
+  function tripHTML(t, desktop){
     var canPhoto = !!(state.assets && state.canWrite);
-    var html = '<button class="back" data-home>← All trips</button>'+
-      '<div class="hero">'+coverHTML(t)+
+    var html = '<div class="hero">'+coverHTML(t)+
         (canPhoto ? '<button class="photo-btn" data-photo="'+esc(t.id)+'">'+(t.photo ? "Change photo" : "Add photo")+'</button>' : '')+
         '<div class="hero-text"><div class="eyebrow" style="color:#fff;opacity:.8">'+esc(whenLabel(t))+'</div><h1>'+esc(t.name)+'</h1><p>'+esc(range(t.start, t.end))+(t.withWho ? ' · with '+esc(t.withWho) : '')+'</p></div></div>';
     if(t.alerts && t.alerts.length){
       html += '<div class="alerts"><h3>Check before you go</h3><ul>'+t.alerts.map(function(x){ return '<li>'+esc(x)+'</li>'; }).join("")+'</ul></div>';
     }
     var sec = function(title, n, inner){ return '<section class="section"><div class="section-head"><h2>'+title+'</h2><span class="n">'+n+'</span></div>'+inner+'</section>'; };
-    html += sec("Flights", (t.flights||[]).length, renderFlights(t.flights));
-    html += sec("Hotels", (t.hotels||[]).length, renderHotels(t.hotels));
-    html += sec("Activities booked", (t.activities||[]).length, renderActivities(t.activities));
-    html += syncLine();
-    app.innerHTML = html;
-    if(lastShown !== t.id){ window.scrollTo(0,0); lastShown = t.id; }
+    var flights = sec("Flights", (t.flights||[]).length, renderFlights(t.flights));
+    var hotels = sec("Hotels", (t.hotels||[]).length, renderHotels(t.hotels));
+    var activities = sec("Activities booked", (t.activities||[]).length, renderActivities(t.activities));
+    if(desktop) return html + '<div class="cols"><div>' + flights + activities + '</div><div>' + hotels + '</div></div>';
+    return html + flights + hotels + activities;
   }
   var lastShown = null;
 
+  /* ---------- desktop: trip list and selected trip side by side ---------- */
+  var DESKTOP = window.matchMedia("(min-width:1000px)");
+  DESKTOP.addEventListener("change", function(){ if(state.loaded) render(); });
+
+  function renderDesktop(selected){
+    var list = upcoming();
+    var t = selected || list[0] || null;
+    var oldSide = app.querySelector(".side"), sideScroll = oldSide ? oldSide.scrollTop : 0;
+    var active = document.activeElement;
+    var focused = active && active.classList.contains("trip-row") ? active.getAttribute("data-trip") : null;
+
+    var rows = list.map(function(x){
+      var gaps = (x.alerts||[]).length;
+      return '<li><button class="trip-row" data-trip="'+esc(x.id)+'"'+(t && x.id === t.id ? ' aria-current="true"' : '')+'>'+
+        '<span class="thumb">'+coverHTML(x)+'</span>'+
+        '<span><b>'+esc(x.name)+'</b><small>'+esc(range(x.start, x.end))+'</small><small>'+esc(whenLabel(x))+'</small>'+
+        (gaps ? '<small class="check">⚠ '+gaps+' to check</small>' : '')+'</span></button></li>';
+    }).join("");
+    app.innerHTML = '<div class="desk"><nav class="side" aria-label="Trips"><h1>Edo\'s Trips</h1>'+
+        '<div class="refresh-box"><button class="refresh" data-refresh'+(busy ? ' disabled' : '')+'>'+(busy ? "Checking…" : "Refresh")+'</button>'+
+        '<div class="datestamp">Inbox checked '+esc(stamp(state.meta))+'</div></div>'+
+        (status ? '<div class="'+statusKind+'">'+esc(status)+'</div>' : '')+
+        '<ul class="trip-list">'+rows+'</ul>'+syncLine()+'</nav>'+
+      '<div class="pane">'+(t ? tripHTML(t, true) : '<div class="empty">No upcoming trips yet. New flight, hotel and activity confirmations in your inbox are added here.</div>')+'</div></div>';
+
+    app.querySelector(".side").scrollTop = sideScroll;
+    if(focused) Array.prototype.forEach.call(app.querySelectorAll(".trip-row"), function(b){ if(b.getAttribute("data-trip") === focused) b.focus({preventScroll:true}); });
+    var id = t ? t.id : null;
+    if(lastShown !== id){ window.scrollTo(0,0); lastShown = id; }
+  }
+
   function render(){
     var h = (location.hash || "").replace(/^#/, "");
+    var desktop = DESKTOP.matches && state.loaded;
+    app.parentNode.classList.toggle("wide", desktop);
+    if(desktop){
+      renderDesktop(state.trips.filter(function(x){ return "trip-" + x.id === h; })[0]);
+      return;
+    }
     if(h.indexOf("trip-") === 0){
       var id = h.slice(5);
       var t = state.trips.filter(function(x){ return x.id === id; })[0];
@@ -374,7 +443,7 @@ button{font:inherit;color:inherit}
 
   function showLock(msg){
     app.innerHTML = '<form class="lock" id="lock"><div class="eyebrow">Edo\'s Trips</div><h1>Unlock your trips</h1>'+
-      '<p>Enter your passphrase once. This phone will remember it.</p>'+
+      '<p>Enter your passphrase once. This device will remember it.</p>'+
       '<input id="pass" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" placeholder="Passphrase">'+
       '<button type="submit">Unlock</button><div class="err" id="err">'+esc(msg||"")+'</div></form>';
     document.getElementById("lock").addEventListener("submit", function(e){
@@ -407,7 +476,7 @@ button{font:inherit;color:inherit}
       state.trips = local.trips || []; state.meta = local.meta || null; state.loaded = true; render(); pull(); return;
     }
     var blob = await fetchSeed();
-    if(!blob){ app.innerHTML = '<div class="empty">Can\'t reach your trips and nothing is saved on this phone yet. Connect to the internet and open the app again.</div>'; return; }
+    if(!blob){ app.innerHTML = '<div class="empty">Can\'t reach your trips and nothing is saved on this device yet. Connect to the internet and open the app again.</div>'; return; }
     try{
       var data = await decrypt(blob, pass);
       setPass(pass);
